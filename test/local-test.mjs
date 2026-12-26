@@ -71,9 +71,13 @@ const aiStub = await startStub((body) => {
 });
 
 // ------------------------------------------------------------ fake Graph API
-const graphStub = await startStub(() => ({
-  body: { recipient_id: 'x', message_id: `mid.sent.${Date.now()}` },
-}));
+const graphStub = await startStub((body) => {
+  // The real Send API answers 400 when the text is not inside message.text.
+  if (!body || typeof body.message?.text !== 'string') {
+    return { status: 400, body: { error: { message: '(#100) must send a message or state', code: 100 } } };
+  }
+  return { body: { recipient_id: 'x', message_id: `mid.sent.${Date.now()}` } };
+});
 
 // ---------------------------------------------------------- fake order sink
 const orderStub = await startStub(() => ({ body: { ok: true } }));
@@ -184,7 +188,7 @@ async function main() {
   await waitFor(() => sendsFor('psid-A').length === 1, 5000, 'first reply');
   const firstSend = sendsFor('psid-A')[0];
   check('the customer got exactly one reply', sendsFor('psid-A').length === 1);
-  check('the reply is the AI answer', firstSend.body.text === ai.reply, firstSend.body.text);
+  check('the reply is the AI answer', firstSend.body.message.text === ai.reply, firstSend.body.message.text);
   check('the reply goes to the right customer', firstSend.body.recipient.id === 'psid-A');
   check('the page token is used for the Send API', decodeURIComponent(firstSend.url).includes(`access_token=${PAGE_TOKEN}`));
   check('messaging_type is RESPONSE', firstSend.body.messaging_type === 'RESPONSE');
@@ -215,14 +219,14 @@ async function main() {
   ai.fail = true;
   await signedPost(messageEvent({ psid: 'psid-D', mid: nextMid(), text: 'السعر كام؟' }));
   await waitFor(() => sendsFor('psid-D').length === 1, 5000, 'fallback reply');
-  check('the fixed fallback reply is sent when the AI fails', sendsFor('psid-D')[0].body.text === 'وصلتنا رسالتك، هنرد عليك في أقرب وقت.', sendsFor('psid-D')[0].body.text);
+  check('the fixed fallback reply is sent when the AI fails', sendsFor('psid-D')[0].body.message.text === 'وصلتنا رسالتك، هنرد عليك في أقرب وقت.', sendsFor('psid-D')[0].body.message.text);
   ai.fail = false;
 
   console.log('\n-- forbidden words guard');
   ai.reply = 'الجهاز أصلي وعليه ضمان سنة.';
   await signedPost(messageEvent({ psid: 'psid-E', mid: nextMid(), text: 'أصلي؟' }));
   await waitFor(() => sendsFor('psid-E').length === 1, 5000, 'guard reply');
-  check('a reply claiming "أصلي" or "ضمان" is replaced by the fallback', sendsFor('psid-E')[0].body.text === 'وصلتنا رسالتك، هنرد عليك في أقرب وقت.', sendsFor('psid-E')[0].body.text);
+  check('a reply claiming "أصلي" or "ضمان" is replaced by the fallback', sendsFor('psid-E')[0].body.message.text === 'وصلتنا رسالتك، هنرد عليك في أقرب وقت.', sendsFor('psid-E')[0].body.message.text);
 
   console.log('\n-- conversation memory');
   ai.reply = 'تمام، ابعتلي اسمك والعنوان ورقم الموبايل.';
@@ -241,7 +245,7 @@ async function main() {
   await signedPost(messageEvent({ psid: 'psid-G', mid: nextMid(), text: 'كلام طويل' }));
   await waitFor(() => sendsFor('psid-G').length === 2, 5000, 'split reply');
   check('a reply over 2000 characters is split into two messages', sendsFor('psid-G').length === 2);
-  check('no chunk exceeds the Messenger limit', sendsFor('psid-G').every((r) => r.body.text.length <= 1900));
+  check('no chunk exceeds the Messenger limit', sendsFor('psid-G').every((r) => r.body.message.text.length <= 1900));
   ai.reply = 'تمام يا إبراهيم، سجلت طلبك وهنكلمك على 01000000000 لتأكيد التفاصيل.';
 
   console.log('\n-- order extraction and forwarding');
@@ -275,7 +279,7 @@ async function main() {
   ai.reply = 'HANDOFF';
   await signedPost(messageEvent({ psid: 'psid-J', mid: nextMid(), text: 'عندكم شاشة ٦٥ بوصة سامسونج؟' }));
   await waitFor(() => sendsFor('psid-J').length === 1, 5000, 'handoff notice');
-  check('the customer gets the handoff notice instead of an invented answer', sendsFor('psid-J')[0].body.text === 'ثانية واحدة أتأكدلك وأرد عليك.', sendsFor('psid-J')[0].body.text);
+  check('the customer gets the handoff notice instead of an invented answer', sendsFor('psid-J')[0].body.message.text === 'ثانية واحدة أتأكدلك وأرد عليك.', sendsFor('psid-J')[0].body.message.text);
 
   const pending = await (await fetch(`${base}/pending`, { headers: adminHeaders })).json();
   const entry = (pending.pending || []).find((item) => item.psid === 'psid-J');
@@ -300,7 +304,7 @@ async function main() {
   const replyBody = await replyOk.json();
   check('POST /reply sends the human answer', replyOk.status === 200 && replyBody.sent === true, JSON.stringify(replyBody));
   await waitFor(() => sendsFor('psid-J').length === 2, 5000, 'admin reply sent');
-  check('the answer reaches the customer', sendsFor('psid-J')[1].body.text === adminAnswer, sendsFor('psid-J')[1].body.text);
+  check('the answer reaches the customer', sendsFor('psid-J')[1].body.message.text === adminAnswer, sendsFor('psid-J')[1].body.message.text);
 
   const pending3 = await (await fetch(`${base}/pending`, { headers: adminHeaders })).json();
   check('the chat leaves the queue after the human answer', !(pending3.pending || []).some((item) => item.psid === 'psid-J'), JSON.stringify(pending3).slice(0, 300));
@@ -308,7 +312,7 @@ async function main() {
   ai.reply = 'تمام، تحب أبعتلك تفاصيل أكتر؟';
   await signedPost(messageEvent({ psid: 'psid-J', mid: nextMid(), text: 'تمام شكرا' }));
   await waitFor(() => sendsFor('psid-J').length === 3, 5000, 'bot answers again');
-  check('the bot answers again once the chat is back', sendsFor('psid-J')[2].body.text === ai.reply, sendsFor('psid-J')[2].body.text);
+  check('the bot answers again once the chat is back', sendsFor('psid-J')[2].body.message.text === ai.reply, sendsFor('psid-J')[2].body.message.text);
 
   console.log('\n-- the AI being down also queues the chat');
   ai.fail = true;

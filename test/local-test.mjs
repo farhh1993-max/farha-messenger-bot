@@ -12,6 +12,7 @@ const VERIFY_TOKEN = 'test-verify-token';
 const APP_SECRET = 'test-app-secret';
 const PAGE_ID = '111222333';
 const PAGE_TOKEN = 'test-page-token';
+const ADMIN_KEY = 'test-admin-key';
 
 let passed = 0;
 const failures = [];
@@ -95,6 +96,7 @@ const child = spawn(process.execPath, ['server.js'], {
     VERIFY_TOKEN,
     PAGE_ID,
     APP_SECRET,
+    ADMIN_KEY,
     OPENROUTER_API_KEY: 'test-ai-key',
     OPENROUTER_BASE_URL: `http://127.0.0.1:${aiStub.port}`,
     AI_MODEL: 'test/free-model',
@@ -262,6 +264,59 @@ async function main() {
   await waitFor(() => sendsFor('psid-I').length === 1, 5000, 'reply for I');
   await sleep(800);
   check('an incomplete order stays inside the chat', orderStub.state.requests.length === 1, `orders=${orderStub.state.requests.length}`);
+
+  console.log('\n-- handoff to a human');
+  const adminHeaders = { 'x-admin-key': ADMIN_KEY };
+  const pendingNoKey = await fetch(`${base}/pending`);
+  check('GET /pending without the admin key is refused', pendingNoKey.status === 401);
+  const pendingBadKey = await fetch(`${base}/pending`, { headers: { 'x-admin-key': 'wrong' } });
+  check('GET /pending with a wrong admin key is refused', pendingBadKey.status === 401);
+
+  ai.reply = 'HANDOFF';
+  await signedPost(messageEvent({ psid: 'psid-J', mid: nextMid(), text: 'عندكم شاشة ٦٥ بوصة سامسونج؟' }));
+  await waitFor(() => sendsFor('psid-J').length === 1, 5000, 'handoff notice');
+  check('the customer gets the handoff notice instead of an invented answer', sendsFor('psid-J')[0].body.text === 'ثانية واحدة أتأكدلك وأرد عليك.', sendsFor('psid-J')[0].body.text);
+
+  const pending = await (await fetch(`${base}/pending`, { headers: adminHeaders })).json();
+  const entry = (pending.pending || []).find((item) => item.psid === 'psid-J');
+  check('the handed-over chat appears in /pending', Boolean(entry), JSON.stringify(pending).slice(0, 300));
+  check('the pending entry carries the transcript', (entry?.messages || []).some((m) => m.text.includes('سامسونج')));
+  check('the pending entry carries the last message time', Boolean(entry?.last_message_at));
+
+  await signedPost(messageEvent({ psid: 'psid-J', mid: nextMid(), text: 'وكمان عايز أعرف التوصيل' }));
+  await sleep(600);
+  check('the bot stays quiet while a human owns the chat', sendsFor('psid-J').length === 1, `sends=${sendsFor('psid-J').length}`);
+  const pending2 = await (await fetch(`${base}/pending`, { headers: adminHeaders })).json();
+  const entry2 = (pending2.pending || []).find((item) => item.psid === 'psid-J');
+  check('the new message is recorded for the human', (entry2?.messages || []).some((m) => m.text.includes('التوصيل')));
+
+  const replyNoKey = await fetch(`${base}/reply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ psid: 'psid-J', text: 'أهلا' }) });
+  check('POST /reply without the admin key is refused', replyNoKey.status === 401);
+  const replyBadBody = await fetch(`${base}/reply`, { method: 'POST', headers: { ...adminHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ psid: 'psid-J' }) });
+  check('POST /reply without text is refused', replyBadBody.status === 400);
+
+  const adminAnswer = 'أهلا بيك، الشاشة متوفرة وهنأكدلك التوصيل بكرة.';
+  const replyOk = await fetch(`${base}/reply`, { method: 'POST', headers: { ...adminHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ psid: 'psid-J', text: adminAnswer }) });
+  const replyBody = await replyOk.json();
+  check('POST /reply sends the human answer', replyOk.status === 200 && replyBody.sent === true, JSON.stringify(replyBody));
+  await waitFor(() => sendsFor('psid-J').length === 2, 5000, 'admin reply sent');
+  check('the answer reaches the customer', sendsFor('psid-J')[1].body.text === adminAnswer, sendsFor('psid-J')[1].body.text);
+
+  const pending3 = await (await fetch(`${base}/pending`, { headers: adminHeaders })).json();
+  check('the chat leaves the queue after the human answer', !(pending3.pending || []).some((item) => item.psid === 'psid-J'), JSON.stringify(pending3).slice(0, 300));
+
+  ai.reply = 'تمام، تحب أبعتلك تفاصيل أكتر؟';
+  await signedPost(messageEvent({ psid: 'psid-J', mid: nextMid(), text: 'تمام شكرا' }));
+  await waitFor(() => sendsFor('psid-J').length === 3, 5000, 'bot answers again');
+  check('the bot answers again once the chat is back', sendsFor('psid-J')[2].body.text === ai.reply, sendsFor('psid-J')[2].body.text);
+
+  console.log('\n-- the AI being down also queues the chat');
+  ai.fail = true;
+  await signedPost(messageEvent({ psid: 'psid-K', mid: nextMid(), text: 'في مشكلة في الطلب' }));
+  await waitFor(() => sendsFor('psid-K').length === 1, 5000, 'fallback for K');
+  ai.fail = false;
+  const pendingK = await (await fetch(`${base}/pending`, { headers: adminHeaders })).json();
+  check('a chat answered by the fallback reply is queued for a human', (pendingK.pending || []).some((item) => item.psid === 'psid-K'), JSON.stringify(pendingK).slice(0, 300));
 }
 
 main()

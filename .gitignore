@@ -1,0 +1,15 @@
+# secrets
+.env
+.env.*
+!.env.example
+
+# deps and logs
+node_modules/
+npm-debug.log*
+yarn-error.log*
+*.log
+
+# editors / os
+.DS_Store
+.idea/
+.vscode/

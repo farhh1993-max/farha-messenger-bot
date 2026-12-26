@@ -1,0 +1,16 @@
+{
+  "name": "farha-messenger-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Messenger webhook + AI customer service bot for Farha store (فرحة)",
+  "type": "module",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/local-test.mjs"
+  },
+  "license": "UNLICENSED"
+}

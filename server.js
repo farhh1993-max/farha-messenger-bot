@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { config, describeConfig, aiReady } from './lib/config.js';
 import { log } from './lib/log.js';
 import { handleWebhookPayload } from './lib/handler.js';
+import { PRIVACY_HTML } from './lib/privacy.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 
@@ -105,6 +106,16 @@ async function handleIncoming(req, res) {
   }
 }
 
+// GET /privacy : Arabic privacy policy page (link for the Meta app settings)
+function handlePrivacy(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Content-Length': Buffer.byteLength(PRIVACY_HTML),
+    'Cache-Control': 'public, max-age=3600',
+  });
+  res.end(PRIVACY_HTML);
+}
+
 function handleHealth(res) {
   sendJson(res, 200, {
     ok: true,
@@ -123,6 +134,9 @@ const server = http.createServer((req, res) => {
 
   if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/health')) {
     return handleHealth(res);
+  }
+  if (req.method === 'GET' && url.pathname === '/privacy') {
+    return handlePrivacy(res);
   }
   if (req.method === 'GET' && url.pathname === '/webhook') {
     return handleVerify(url, res);

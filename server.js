@@ -4,6 +4,8 @@ import { config, describeConfig, aiReady } from './lib/config.js';
 import { log } from './lib/log.js';
 import { handleWebhookPayload } from './lib/handler.js';
 import { PRIVACY_HTML } from './lib/privacy.js';
+import { listPending, clearPending, getConversation, addMessage } from './lib/state.js';
+import { sendText } from './lib/messenger.js';
 
 const MAX_BODY_BYTES = 1_000_000;
 
@@ -106,6 +108,60 @@ async function handleIncoming(req, res) {
   }
 }
 
+// The owner's endpoints answer only to the ADMIN_KEY header.
+function adminCheck(req) {
+  if (!config.adminKey) return { ok: false, status: 503, error: 'admin_key_not_configured' };
+  const key = req.headers['x-admin-key'];
+  if (!key || !safeEqual(key, config.adminKey)) return { ok: false, status: 401, error: 'unauthorized' };
+  return { ok: true };
+}
+
+// GET /pending : conversations waiting for a human
+function handlePending(req, res) {
+  const auth = adminCheck(req);
+  if (!auth.ok) return sendJson(res, auth.status, { error: auth.error });
+  const pending = listPending();
+  return sendJson(res, 200, { count: pending.length, pending });
+}
+
+// POST /reply : a human answers the customer through the same page token
+async function handleAdminReply(req, res) {
+  const auth = adminCheck(req);
+  if (!auth.ok) return sendJson(res, auth.status, { error: auth.error });
+
+  let rawBody;
+  try {
+    rawBody = await readBody(req);
+  } catch (err) {
+    log.warn('could not read the reply body', { error: err.message });
+    return sendJson(res, 413, { error: 'body_too_large' });
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return sendJson(res, 400, { error: 'bad_json' });
+  }
+
+  const psid = typeof payload?.psid === 'string' ? payload.psid.trim() : '';
+  const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+  if (!psid || !text) return sendJson(res, 400, { error: 'psid_and_text_required' });
+
+  const result = await sendText(psid, text);
+  if (!result.sent) {
+    log.error('admin reply not delivered', { psid, reason: result.reason });
+    return sendJson(res, 502, { error: 'send_failed', reason: result.reason || null });
+  }
+
+  // The human answer joins the transcript, so the AI continues from it later.
+  const conversation = getConversation(psid);
+  addMessage(conversation, 'assistant', text);
+  clearPending(psid);
+  log.info('admin replied and the chat left the queue', { psid, chunks: result.chunks || 1 });
+  return sendJson(res, 200, { sent: true, psid, chunks: result.chunks || 1 });
+}
+
 // GET /privacy : Arabic privacy policy page (link for the Meta app settings)
 function handlePrivacy(res) {
   res.writeHead(200, {
@@ -125,6 +181,7 @@ function handleHealth(res) {
     verify_token: config.verifyToken ? 'set' : 'missing',
     page_access_token: config.pageAccessToken ? 'set' : 'missing',
     signature_check: config.appSecret ? 'on' : 'off',
+    admin_key: config.adminKey ? 'set' : 'missing',
     uptime_seconds: Math.round(process.uptime()),
   });
 }
@@ -148,6 +205,12 @@ const server = http.createServer((req, res) => {
     res.writeHead(204);
     return res.end();
   }
+  if (req.method === 'GET' && url.pathname === '/pending') {
+    return handlePending(req, res);
+  }
+  if (req.method === 'POST' && url.pathname === '/reply') {
+    return handleAdminReply(req, res);
+  }
   return sendJson(res, 404, { error: 'not_found' });
 });
 
@@ -156,6 +219,7 @@ server.listen(config.port, () => {
   if (!config.pageAccessToken) log.error('PAGE_ACCESS_TOKEN is missing: replies cannot be sent');
   if (!config.verifyToken) log.error('VERIFY_TOKEN is missing: Meta verification will fail');
   if (!config.appSecret) log.warn('APP_SECRET is not set: incoming requests are not signature-checked');
+  if (!config.adminKey) log.error('ADMIN_KEY is missing: /pending and /reply are closed');
 });
 
 process.on('unhandledRejection', (reason) => {
